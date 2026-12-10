@@ -34,7 +34,7 @@ final class ChatRuntime {
             }
             DispatchQueue.main.async{if self.generation==token{self.reset("ChatGPT disconnected. Try again or open ChatGPT desktop.")}}
         }
-        request("initialize",["clientInfo":["name":"notchmate","version":"6.0"],"capabilities":["experimentalApi":true]]){result in
+        request("initialize",["clientInfo":["name":"notchmate","version":"10.1"],"capabilities":["experimentalApi":true]]){result in
             guard case .success=result else{self.reset("ChatGPT initialization failed.");return}
             self.send(["method":"initialized"])
             self.request("thread/start",["ephemeral":true,"sandbox":"read-only","approvalPolicy":"never","cwd":FileManager.default.temporaryDirectory.path,"developerInstructions":"You are a concise Mac personal assistant. Use connected ChatGPT plugins for mail, calendar and personal information. If access or approval is missing, explain it."]){r in

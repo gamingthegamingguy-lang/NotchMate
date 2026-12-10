@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum WelcomeState {
-    static let key="hasShownNotchMateWelcome"
+    static let key="hasCompletedNotchMateXSetup"
     static func shouldPresent(_ defaults:UserDefaults = .standard)->Bool { !defaults.bool(forKey:key) }
     static func remember(_ defaults:UserDefaults = .standard){ defaults.set(true,forKey:key) }
 }
@@ -15,11 +15,11 @@ extension Assistant {
             w.title="Welcome to NotchMate";w.titleVisibility = .hidden;w.titlebarAppearsTransparent=true
             w.appearance=NSAppearance(named:.darkAqua);w.isReleasedWhenClosed=false
             w.contentViewController=NSHostingController(rootView:WelcomeView(app:self))
-            w.setContentSize(NSSize(width:520,height:460));w.center();welcomeWindow=w
+            w.setContentSize(NSSize(width:540,height:480));w.center();welcomeWindow=w
         }
         NSApp.activate(ignoringOtherApps:true)
         welcomeWindow?.makeKeyAndOrderFront(nil)
-        WelcomeState.remember()
+
     }
 }
 
@@ -28,57 +28,58 @@ struct WelcomeView:View {
     @AppStorage("leftWing") private var left=WingAction.screen.rawValue
     @AppStorage("rightWing") private var right=WingAction.voice.rawValue
     @AppStorage("hoverEnabled") private var hover=true
-    var body:some View {
-        VStack(alignment:.leading,spacing:16) {
-            HStack {
+    @AppStorage("composeHints") private var composeHints = false
+    @AppStorage("arrivalHints") private var arrivalHints = false
+    @ViewState private var step = 0
+    @Environment(\.accessibilityReduceMotion) var reduce
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Spacer().frame(height: 8)
+            if step == 0 {
                 Spacer()
-                HStack {
-                    Image(systemName:(WingAction(rawValue:left) ?? .screen).icon)
-                    Spacer()
-                    Image(systemName:(WingAction(rawValue:right) ?? .voice).icon)
-                }.padding(.horizontal,18).frame(width:214,height:38)
-                    .background(Color.black,in:NotchShape()).accessibilityHidden(true)
+                Text("hello").font(.system(size: 82, weight: .light, design: .serif).italic())
+                    .foregroundStyle(LinearGradient(colors:[.white,Color(white:0.64)], startPoint:.topLeading,endPoint:.bottomTrailing))
+                Text("Welcome to NotchMate X").font(.largeTitle.bold())
+                Text("Hover over your camera to open your assistant. Ask about your screen, translate a message, or control your music.").foregroundStyle(.secondary)
                 Spacer()
-            }
-            Text("Welcome to NotchMate").font(.system(size:31,weight:.semibold))
-            Text(hover ? "Hover over the camera to open your assistant, or press " + app.shortcut.title + "." : "Press " + app.shortcut.title + " to open your assistant. You can turn on hover in Settings.")
-                .foregroundStyle(.secondary)
-            HStack(spacing:10){wing("Left side",left);wing("Right side",right)}
-            Divider()
-            HStack {
-                Text("Answer with").font(.headline)
-                Spacer()
+            } else if step == 1 {
+                Text("Choose your assistant").font(.largeTitle.bold())
                 Picker("AI provider",selection:Binding(get:{app.provider},set:{app.chooseProvider($0)})){
-                    Text("ChatGPT").tag("ChatGPT");Text("Ollama").tag("Ollama")
-                }.pickerStyle(.segmented).labelsHidden().frame(width:210).disabled(app.busy)
-            }
-            if app.provider=="ChatGPT" {
-                Text("Sign in to the ChatGPT desktop app to use your connected plugins from the notch.").foregroundStyle(.secondary)
-            } else {
-                HStack {
+                    Text("ChatGPT").tag("ChatGPT"); Text("Ollama").tag("Ollama")
+                }.pickerStyle(.segmented)
+                if app.provider == "Ollama" {
+                    Text("Run Ollama locally and select an installed model. Screen questions use a vision model.")
                     Picker("Model",selection:Binding(get:{app.model},set:{app.chooseModel($0)})){
-                        if !app.models.contains(app.model){Text(app.model.isEmpty ? "Choose a model" : app.model).tag(app.model)}
+                        if !app.models.contains(app.model){Text("Choose a model").tag(app.model)}
                         ForEach(app.models,id:\.self){Text($0).tag($0)}
-                    }.disabled(app.busy)
-                    Button("Refresh"){app.refreshModels()}
+                    }
+                    Button("Refresh models"){app.refreshModels()}
+                    Text(app.providerNotice).font(.caption)
+                } else {
+                    Text("Uses the Codex runtime bundled with a compatible signed-in ChatGPT desktop app.")
+                    Label(app.runtimeBin.map { FileManager.default.isExecutableFile(atPath:$0.path) } == true ? "Desktop runtime found" : "Install a compatible ChatGPT desktop app",systemImage:"desktopcomputer").foregroundStyle(.secondary)
                 }
-                Text(app.providerNotice.isEmpty ? "Start Ollama on your Mac and refresh the model list." : app.providerNotice).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength:0)
-            HStack {
-                Button("Settings…"){app.welcomeWindow?.close();app.settings()}
                 Spacer()
-                Button("Open my notch"){app.welcomeWindow?.close();app.show()}.keyboardShortcut(.defaultAction)
+            } else {
+                Text("Choose what to allow").font(.largeTitle.bold())
+                Text("Enable the features you want. You can revisit these controls in Settings.").foregroundStyle(.secondary)
+                HStack {
+                    Toggle("Mail writing suggestions",isOn:$composeHints)
+                    Toggle("New mail summaries",isOn:$arrivalHints)
+                }.font(.caption).onChange(of:composeHints){ _ in app.mailHints.start() }.onChange(of:arrivalHints){ _ in app.mailHints.start() }
+                AccessPane()
             }
-        }.padding(.horizontal,32).padding(.bottom,26).frame(width:520,height:460)
-            .background(LinearGradient(colors:[Color(white:0.14),Color(white:0.055)],startPoint:.topLeading,endPoint:.bottomTrailing))
-            .preferredColorScheme(.dark).tint(.gray)
-    }
-    private func wing(_ side:String,_ raw:String)->some View {
-        let action=WingAction(rawValue:raw) ?? .chat
-        return VStack(alignment:.leading,spacing:6){
-            Text(side).font(.caption).foregroundStyle(.secondary)
-            Label(action.rawValue,systemImage:action.icon).font(.headline)
-        }.padding(12).frame(maxWidth:.infinity,alignment:.leading).background(.white.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
+            HStack {
+                if step > 0 {Button("Back"){step -= 1}}
+                Spacer()
+                Button(step == 2 ? "Open my notch" : "Continue"){
+                    if step < 2 {step += 1}
+                    else {WelcomeState.remember();app.welcomeWindow?.close();app.welcomeWindow=nil;app.show()}
+                }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(30).frame(width:540,height:480,alignment:.leading)
+        .animation(reduce ? nil : .easeInOut(duration:0.22),value:step)
+        .background(LinearGradient(colors:[Color(white:0.13),.black],startPoint:.topLeading,endPoint:.bottomTrailing))
+        .preferredColorScheme(.dark)
     }
 }

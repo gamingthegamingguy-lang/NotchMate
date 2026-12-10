@@ -7,6 +7,16 @@ final class WingHost:NSHostingView<Face>{
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
 }
 final class Assistant:NSObject,ObservableObject,NSApplicationDelegate {
+    @Published var page = NotchPage.assistant
+    @Published var translationText = ""
+    let shelf = Shelf()
+    private var captureGeneration = UUID()
+    func select(_ next: NotchPage) {
+        endDictation()
+        page = next
+        grace = Date().addingTimeInterval(3)
+        if open { animate() }
+    }
     @Published var open=false
     @Published var draft=""
     @Published var answer=""
@@ -15,7 +25,7 @@ final class Assistant:NSObject,ObservableObject,NSApplicationDelegate {
     @Published var preview:NSImage?
     @Published var capturing=false
     var outsideSince:Date?, grace=Date.distantPast
-    let panel=Panel(contentRect:.zero,styleMask:.borderless,backing:.buffered,defer:false)
+    let panel=Panel(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     @Published var provider=UserDefaults.standard.string(forKey:"provider") ?? "ChatGPT"
     @Published var model=UserDefaults.standard.string(forKey:"ollamaModel") ?? ""
     @Published var models:[String]=[]
@@ -104,10 +114,12 @@ final class Assistant:NSObject,ObservableObject,NSApplicationDelegate {
     @Published var shortcut=Shortcut(rawValue:UserDefaults.standard.string(forKey:"shortcut") ?? "") ?? .alternate
     func applicationDidFinishLaunching(_ n:Notification) {
         Preferences.register()
+        NSWindow.allowsAutomaticWindowTabbing = false
         NSApp.setActivationPolicy(.accessory)
         panel.isOpaque=false; panel.backgroundColor = .clear; panel.hidesOnDeactivate=false
         panel.level = .init(rawValue:NSWindow.Level.statusBar.rawValue+1)
-        panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary]
+        panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.ignoresCycle]
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(spaceChanged),name:NSWorkspace.activeSpaceDidChangeNotification,object:nil)
         let host=WingHost(rootView:Face(a:self)); host.sizingOptions=[]; panel.contentView=host
         keys.pressed={ [weak self] in self?.toggle() }
         if !keys.use(shortcut) { shortcut = .alternate; _=keys.use(shortcut) }
@@ -115,7 +127,8 @@ final class Assistant:NSObject,ObservableObject,NSApplicationDelegate {
         status.button?.image=NSImage(systemSymbolName:"waveform",accessibilityDescription:"NotchMate")
         menu()
         compactFrame=rect(false);panel.setFrame(compactFrame,display:true); panel.orderFrontRegardless()
-        hover=Timer(timeInterval:0.09,repeats:true){ [weak self] _ in self?.track() }
+        hover=Timer(timeInterval:0.10,repeats:true){ [weak self] _ in self?.track() }
+        hover?.tolerance = 0.025
         RunLoop.main.add(hover!,forMode:.common)
         NotificationCenter.default.addObserver(self,selector:#selector(relayout),name:NSApplication.didChangeScreenParametersNotification,object:nil)
         mailHints.start()
@@ -146,6 +159,7 @@ final class Assistant:NSObject,ObservableObject,NSApplicationDelegate {
         loginEnabled = [.enabled,.requiresApproval].contains(SMAppService.mainApp.status)
         if preferencesWindow==nil {
             let w=NSWindow(contentRect:.zero,styleMask:[.titled,.closable,.miniaturizable],backing:.buffered,defer:false)
+            w.collectionBehavior = [.moveToActiveSpace,.fullScreenAuxiliary]
             w.title="NotchMate Settings";w.isReleasedWhenClosed=false
             w.contentViewController=NSHostingController(rootView:PreferencesView(app:self))
             w.setContentSize(NSSize(width:600,height:455));w.center();preferencesWindow=w
@@ -159,19 +173,29 @@ final class Assistant:NSObject,ObservableObject,NSApplicationDelegate {
         if keys.use(next){shortcut=next;UserDefaults.standard.set(next.rawValue,forKey:"shortcut");menu()}else{settingsNotice="Shortcut unavailable. Change Spotlight’s shortcut in System Settings → Keyboard first.";if preferencesWindow?.isVisible != true {answer=settingsNotice;show()}} }
     func rect(_ expanded:Bool)->CGRect {
         guard let s=NSScreen.screens.first(where:{$0.safeAreaInsets.top>0}) ?? NSScreen.main else{return CGRect(x:0,y:0,width:200,height:28)}
-        clearance=max(10,s.safeAreaInsets.top)
-        let measured=Motion.geometry(frame:s.frame,availableTop:s.visibleFrame.maxY,safe:s.safeAreaInsets.top,left:s.auxiliaryTopLeftArea,right:s.auxiliaryTopRightArea,size:expanded ? CGSize(width:510,height:clearance+(answer.isEmpty && !busy ? 218:430)-(UserDefaults.standard.bool(forKey:"quickActions") ? 0:44)+(preview == nil ? 0:84)):nil)
+        let inset=max(10,s.safeAreaInsets.top)
+        if clearance != inset { clearance=inset }
+        let measured=Motion.geometry(frame:s.frame,availableTop:s.visibleFrame.maxY,safe:s.safeAreaInsets.top,left:s.auxiliaryTopLeftArea,right:s.auxiliaryTopRightArea,size:expanded ? CGSize(width:510,height:page != .assistant ? clearance+318 : clearance+42+(answer.isEmpty && !busy ? 218:430)-(UserDefaults.standard.bool(forKey:"quickActions") ? 0:44)+(preview == nil ? 0:84)):nil)
         guard !expanded else{return measured}
         return Wings.frame(camera:measured,side:wingWidth)
     }
     @objc func relayout(){motion?.invalidate();compactFrame=rect(false);panel.setFrame(open ? rect(true):compactFrame,display:true)}
+    @objc func spaceChanged() {
+        captureGeneration = UUID()
+        preview = nil
+        mailHints.dismiss()
+        if open && !pinned { hide() }
+        gate.suppressed = true
+        relayout()
+        panel.orderFrontRegardless()
+    }
     func track(){
         if mailHints.bubble?.isVisible==true{return}
         if RunLoop.current.currentMode == .eventTracking {outsideSince=nil;return}
-        guard welcomeWindow?.isVisible != true else{return}
+        guard welcomeWindow?.isVisible != true, preferencesWindow?.isVisible != true, promptWindow?.isVisible != true, NSApp.modalWindow == nil, panel.attachedSheet == nil else{return}
         let now=Date(), p=NSEvent.mouseLocation
         if open {
-            guard !pinned, !listening, UserDefaults.standard.bool(forKey:"autoHide"), !capturing, now > grace, !panel.frame.insetBy(dx:-6,dy:-6).contains(p) else {outsideSince=nil;return}
+            guard !pinned, !listening, !(panel.isKeyWindow && (panel.firstResponder as? NSTextView)?.isEditable == true && !draft.isEmpty), UserDefaults.standard.bool(forKey:"autoHide"), !capturing, now > grace, !panel.frame.insetBy(dx:-6,dy:-6).contains(p) else {outsideSince=nil;return}
             if let t=outsideSince {if now.timeIntervalSince(t)>UserDefaults.standard.double(forKey:"hideDelay") {hide()}} else {outsideSince=now}
         } else {
             let prefs=UserDefaults.standard
@@ -179,7 +203,7 @@ final class Assistant:NSObject,ObservableObject,NSApplicationDelegate {
             let center=Wings.center(frame:compactFrame,side:wingWidth)
             if p.x<center.minX || p.x>center.maxX {gate.entered=nil;gate.suppressed=false;return}
             if gate.triggered(point:p,notch:compactFrame,padding:prefs.double(forKey:"hoverPadding"),delay:prefs.double(forKey:"hoverDelay"),time:now.timeIntervalSinceReferenceDate){
-                show()
+                expand(focus:false)
             }
         }
     }
@@ -188,13 +212,17 @@ final class Assistant:NSObject,ObservableObject,NSApplicationDelegate {
         guard #available(macOS 14,*) else {answer="Screen snapshots need macOS 14 or later.";show();return}
         guard let screen=NSScreen.screens.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) ?? panel.screen,
               let id=screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else{return}
+        let token = UUID()
+        captureGeneration = token
+        preview = nil
         capturing=true
         Task { @MainActor in
             defer {capturing=false}
             do { let img=try await screenSnapshot(id.uint32Value)
+                guard token == captureGeneration else { return }
                 preview=NSImage(cgImage:img,size:.init(width:img.width,height:img.height))
                 if draft.isEmpty {draft="Explain what’s on my screen."};show()
-            } catch { answer="Screen capture failed. Allow NotchMate in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen it.";show() }
+            } catch { guard token == captureGeneration else { return }; answer="Screen capture failed. Allow NotchMate in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen it.";show() }
         }
     }
     func animate(){motion?.invalidate();let start=panel.frame,end=rect(open),begin=ProcessInfo.processInfo.systemUptime
@@ -203,8 +231,9 @@ final class Assistant:NSObject,ObservableObject,NSApplicationDelegate {
             self?.panel.setFrame(Motion.frame(from:start,to:end,at:Motion.settle(f)),display:false);if f>=1{t.invalidate()} }
         motion=timer;RunLoop.main.add(timer,forMode:.common)
     }
-    @objc func show(){mailHints.dismiss();if !open,provider=="ChatGPT",let bin=runtimeBin{runtime.warm(bin)};open=true;gate.entered=nil;outsideSince=nil;grace=Date().addingTimeInterval(1.3);animate();NSApp.activate(ignoringOtherApps:true);panel.makeKeyAndOrderFront(nil)}
-    func hide(){pinned=false;endDictation();open=false;gate.suppressed=true;gate.entered=nil;compactFrame=rect(false);animate();panel.resignKey()}
+    @objc func show(){page = .assistant; expand(focus:true)}
+    func expand(focus:Bool){mailHints.dismiss();if !open,provider=="ChatGPT",let bin=runtimeBin,FileManager.default.isExecutableFile(atPath:bin.path){runtime.warm(bin)};open=true;gate.entered=nil;outsideSince=nil;grace=Date().addingTimeInterval(1.3);animate();if focus { panel.makeKeyAndOrderFront(nil) } else { panel.orderFrontRegardless() }}
+    func hide(){captureGeneration=UUID();preview=nil;pinned=false;endDictation();open=false;gate.suppressed=true;gate.entered=nil;compactFrame=rect(false);animate();panel.resignKey()}
     func toggle(){open ? hide():show()}
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{show();return true}
     var desktop:URL? {NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.openai.codex") ?? (FileManager.default.fileExists(atPath:"/Applications/ChatGPT.app") ? URL(fileURLWithPath:"/Applications/ChatGPT.app"):nil)}
@@ -220,7 +249,7 @@ final class Assistant:NSObject,ObservableObject,NSApplicationDelegate {
         let q=input.trimmingCharacters(in:.whitespacesAndNewlines);guard !q.isEmpty && !busy else{return}
         latest=q
         if provider=="Ollama"{askOllama(q);return}
-        guard let bin=desktop?.appendingPathComponent("Contents/Resources/codex-cli/bin/codex"),FileManager.default.isExecutableFile(atPath:bin.path) else{answer="Use Open in ChatGPT to continue with your connected plugins.";show();return}
+        guard let bin=runtimeBin,FileManager.default.isExecutableFile(atPath:bin.path) else{answer="Use Open in ChatGPT to continue with your connected plugins.";show();return}
         endDictation()
         var imageURL:URL?
         var attachment:URL?
@@ -265,8 +294,14 @@ struct Face:View {
             }else{shape.fill(.black)}
             if a.open {
                 GeometryReader { geo in VStack(alignment:.leading,spacing:12){
-                    HStack {Image(systemName:"waveform").foregroundStyle(mint);Text("NotchMate").font(.headline);Spacer();Button{a.pinned.toggle();a.outsideSince=nil}label:{Image(systemName:a.pinned ? "pin.fill":"pin")}.help(a.pinned ? "Unpin notch" : "Keep notch open").accessibilityLabel(a.pinned ? "Unpin notch" : "Keep notch open");Button{a.settings()} label:{Image(systemName:"gearshape")}.help("NotchMate Settings").accessibilityLabel("Settings");Button{a.snapshot()} label:{Label(a.capturing ? "Capturing…" : "Ask about screen",systemImage:"viewfinder")}.disabled(a.busy || a.capturing);Button{a.hide()} label:{Image(systemName:"chevron.up")} }
-                    if let image=a.preview {HStack{Image(nsImage:image).resizable().scaledToFit().frame(height:68);Text("Screen attached").font(.caption);Spacer();Button("Remove"){a.preview=nil;a.animate()}}}
+                    HStack {Image(systemName:"waveform").foregroundStyle(mint);Text("NotchMate X").font(.headline);Spacer();Button{a.pinned.toggle();a.outsideSince=nil}label:{Image(systemName:a.pinned ? "pin.fill":"pin")}.help(a.pinned ? "Unpin notch" : "Keep notch open").accessibilityLabel(a.pinned ? "Unpin notch" : "Keep notch open");Button{a.settings()} label:{Image(systemName:"gearshape")}.help("NotchMate Settings").accessibilityLabel("Settings");Button{a.snapshot()} label:{Label(a.capturing ? "Capturing…" : "Ask about screen",systemImage:"viewfinder")}.disabled(a.busy || a.capturing);Button{a.hide()} label:{Image(systemName:"chevron.up")} }
+                    WorkspaceTabs(app:a)
+                    switch a.page {
+                    case .music: MusicPane()
+                    case .shelf: ShelfPane(shelf:a.shelf)
+                    case .translate: TranslatorPane(app:a)
+                    case .assistant:
+                    if let image=a.preview {HStack{Image(nsImage:image).resizable().scaledToFit().frame(height:68);Text("Captured screen").font(.caption);Spacer();Button("Retake"){a.snapshot()}.disabled(a.capturing);Button("Remove"){a.preview=nil;a.animate()}}}
                     HStack{TextField("Ask "+a.provider+"…",text:$a.draft).textFieldStyle(.plain).focused($focus).onSubmit{a.ask(a.draft)}
                         Button{a.dictate()}label:{Image(systemName:a.listening ? "waveform.circle.fill":"mic.fill")}.disabled(a.busy).help(a.listening ? "Stop dictation" : "Dictate a question").accessibilityLabel(a.listening ? "Stop dictation" : "Dictate a question")
                         Button{if a.busy{a.stop()}else{a.ask(a.draft)}}label:{Image(systemName:a.busy ? "stop.circle.fill":"arrow.up.circle.fill").font(.title2).foregroundStyle(mint)}}
@@ -275,8 +310,9 @@ struct Face:View {
                     if !a.answer.isEmpty {HStack{Spacer();Button{a.copyAnswer()} label:{Label(a.copied ? "Copied" : "Copy answer",systemImage:a.copied ? "checkmark":"doc.on.doc")}.disabled(a.busy)}.font(.caption);ScrollView{Text(a.answer).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)}}
                     Spacer(minLength:0)
                     HStack{PromptMenu(app:a,book:a.prompts);Spacer();Text(a.provider).font(.caption).foregroundStyle(.secondary);if a.provider=="ChatGPT"{Button("Open in ChatGPT ↗"){a.handoff()}.disabled(a.preview != nil)}}
+                    }
                 }.padding(.horizontal,23).padding(.bottom,15).padding(.top,a.clearance+5).buttonStyle(.plain).frame(width:510).frame(width:geo.size.width,alignment:.center).opacity(min(1,max(0,(geo.size.height-a.clearance)/100))) }
-                .onAppear{DispatchQueue.main.asyncAfter(deadline:.now()+0.18){focus=true}}.onExitCommand{a.hide()}.onChange(of:a.draft){_ in a.grace=Date().addingTimeInterval(3)}
+                .onAppear{if a.panel.isKeyWindow {focus=true}}.onExitCommand{a.hide()}.onChange(of:a.draft){_ in a.grace=Date().addingTimeInterval(3)}
             }else{HStack(spacing:0){
                 wingButton(WingAction(rawValue:leftWing) ?? .screen)
                 Button{a.show()}label:{Color.clear.contentShape(Rectangle())}.buttonStyle(.plain).accessibilityLabel("Open assistant")
@@ -289,7 +325,7 @@ struct Face:View {
     }
     func card(_ title:String,_ icon:String,_ color:Color,_ prompt:String)->some View {Button{a.ask(prompt)}label:{HStack{Image(systemName:icon).foregroundStyle(color);Text(title).font(.caption)}.frame(maxWidth:.infinity).padding(.vertical,10).background(.white.opacity(0.075),in:RoundedRectangle(cornerRadius:10))}.disabled(a.busy || a.preview != nil)}
 }
-if CommandLine.arguments.contains("--version"){print("NotchMate 10.0");exit(0)}
+if CommandLine.arguments.contains("--version"){print("NotchMate X 10.1");exit(0)}
 #if NOTCH_QA
 if CommandLine.arguments.contains("--test-context"){
     var tracker=ArrivalTracker()

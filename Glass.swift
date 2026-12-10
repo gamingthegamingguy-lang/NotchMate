@@ -53,7 +53,7 @@ func screenSnapshot(_ id:CGDirectDisplayID) async throws -> CGImage {
     let excluded=content.applications.filter{$0.processID==ProcessInfo.processInfo.processIdentifier}
     let filter=SCContentFilter(display:display,excludingApplications:excluded,exceptingWindows:[])
     let config=SCStreamConfiguration()
-    config.width=min(2400,Int(Double(display.width)*2))
+    config.width=min(1920,Int(Double(display.width)*2))
     config.height=max(1,config.width*display.height/max(1,display.width))
     config.showsCursor=false
     return try await SCScreenshotManager.captureImage(contentFilter:filter,configuration:config)

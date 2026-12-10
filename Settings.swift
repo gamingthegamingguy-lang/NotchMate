@@ -51,6 +51,7 @@ struct PreferencesView:View {
                     Text(app.providerNotice.isEmpty ? "Start Ollama and install a model, then refresh. Screen questions require a vision model. Gmail and Calendar use ChatGPT." : app.providerNotice).font(.caption)
                 }
             }.tabItem{Label("AI provider",systemImage:"cpu")}
+            AccessPane().tabItem{Label("Access",systemImage:"hand.raised")}
             AwarenessPreferences(a:app,book:app.prompts).tabItem{Label("Assistant",systemImage:"sparkles")}
             Form {
                 Toggle("Open NotchMate at login",isOn:Binding(get:{app.loginEnabled},set:{_ in app.login()}))

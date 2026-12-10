@@ -15,9 +15,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>10.0</string>
+	<string>10.1</string>
 	<key>CFBundleVersion</key>
-	<string>10</string>
+	<string>11</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>LSUIElement</key>
@@ -28,7 +28,7 @@
 		<true/>
 	</dict>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Suggest summaries of newly received Apple Mail messages when you enable mail suggestions.</string>
+	<string>Connect to Mail for optional summaries, or to Music and Spotify for playback controls.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Use your microphone when you choose Dictate to compose a question.</string>
 	<key>NSPrefersDisplaySafeAreaCompatibilityMode</key>
